@@ -24,7 +24,7 @@ def _fetcher_healthy(f: dict) -> bool:
 
 
 def create_app(store: Store, cfg: Config) -> FastAPI:
-    app = FastAPI(title="os-bloom collector", docs_url=None, redoc_url=None)
+    app = FastAPI(title="raddar-gold collector", docs_url=None, redoc_url=None)
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["GET"])
     series_by_id = {s.id: s for s in cfg.series}
     cycle_by_id = {s.id: s for s in cfg.cycle_series}

@@ -57,7 +57,7 @@ def test_main_builds_app(tmp_path, monkeypatch):
     from collector.main import build
 
     app, scheduler = build()
-    assert app.title == "os-bloom collector"
+    assert app.title == "raddar-gold collector"
     assert len(scheduler.get_jobs()) == 14
 
 
