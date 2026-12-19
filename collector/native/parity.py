@@ -45,7 +45,7 @@ def fixtures(store):
     store.record_success("cycle", "fixture")
 
 
-def compare(store, path):
+def compare(store, path, extra=()):
     client = TestClient(create_app(store, load_config(CONFIG)))
     proc = subprocess.Popen([HERE / "target/debug/gold-reader", CONFIG, path, "0"],
                             stdout=subprocess.PIPE, text=True)
@@ -57,7 +57,7 @@ def compare(store, path):
                 "SPX", "EURUSD", "XLK", "USCB", "US10Y", "aave-base-usdc-supply",
                 "us-cpi-yoy?range=max", "usrec?range=1y", "unknown", "SPX?range=bad",
             )
-        ]:
+        ] + list(extra):
             expected = client.get(endpoint)
             try:
                 with opener.open(url + endpoint, timeout=5) as response:

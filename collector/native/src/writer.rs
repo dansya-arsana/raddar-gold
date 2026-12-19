@@ -1,14 +1,28 @@
-//! SQLite writes only for the isolated replay CLI. No write endpoint.
+//! SQLite writes for collector and replay. No write endpoint.
 use crate::store::Points;
 use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
 use serde_json::Value;
 
 pub fn init(db: &Connection) -> Result<()> {
-    db.execute_batch("
+    let tx = db.unchecked_transaction()?;
+    tx.execute_batch("
  CREATE TABLE IF NOT EXISTS series_points(series_id TEXT NOT NULL,d TEXT NOT NULL,value REAL NOT NULL,PRIMARY KEY(series_id,d));
  CREATE TABLE IF NOT EXISTS docs(key TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at TEXT NOT NULL,source TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS fetcher_status(name TEXT PRIMARY KEY,last_success TEXT,last_error TEXT,last_error_at TEXT,active_source TEXT);")?;
+    // Current Python schema has no version marker. Verify conflict targets without writing.
+    for (table, columns, key) in [
+        ("docs", "key,payload,updated_at,source", "key"),
+        ("series_points", "series_id,d,value", "series_id,d"),
+        (
+            "fetcher_status",
+            "name,last_success,last_error,last_error_at,active_source",
+            "name",
+        ),
+    ] {
+        tx.prepare(&format!("INSERT INTO {table} ({columns}) SELECT {columns} FROM {table} WHERE 0 ON CONFLICT({key}) DO NOTHING"))?;
+    }
+    tx.commit()?;
     Ok(())
 }
 

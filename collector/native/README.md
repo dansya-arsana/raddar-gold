@@ -1,8 +1,41 @@
-# Gold Terminal read API
+# Gold Terminal native backend
 
-An isolated Rust reader for the collector's existing SQLite schema. The Python
-collector still owns migrations, scheduled fetches, validation and writes.
-The reader does not start collectors or change the default service.
+The UI and default service are unchanged. The Rust worker and reader use
+the same config and SQLite file. Neither requires a Python runtime.
+
+## Integration for the coordinated cutover
+
+Use the same absolute CONFIG and DB arguments for both programs. Resolve
+CONFIG_PATH and DB_PATH explicitly in the supervisor. Use a consistent SQLite
+backup and rehearse on a disposable copy. These are separate process roles.
+
+- `gold-collector CONFIG DB --migrate` creates the three Store tables if
+  missing and checks the expected columns and upsert keys in one transaction.
+  Existing Python tables have no version marker. Their rows stay in place.
+  An incompatible schema fails startup. This does not repair corruption.
+- `gold-collector CONFIG DB --watch` also runs initialization, then starts
+  network collection immediately. Run exactly one writer, with the previous
+  Python scheduler stopped. Each job has its own thread and SQLite connection.
+  Missed ticks coalesce with 30 seconds of grace. Calendar and actuals share
+  a lock to protect the history merge. A failed series does not undo successful
+  series. Quotes reserve the write lock before reading previous quotes.
+- `gold-reader CONFIG DB PORT` serves the existing GET contract on loopback.
+  Point the existing proxy at PORT. Keep static file serving in the existing
+  UI host. No SERVE_UI development server or generated OpenAPI route is included.
+  Check all expected job names and timestamps alongside /healthz. An empty
+  status table can report ok before startup finishes. Check the eleven panels,
+  series and recession bands. Roll back by stopping the native pair and
+  resuming the original service on the compatible database or its backup.
+
+Only the worker needs FRED_API_KEY. Yahoo runs first. ZAPI_API_KEY enables
+fallback only for ZAPI_YAHOO_SYMBOLS (default DX-Y.NYB,GC=F,SI=F). Empty
+allowlist disables fallback. Positive ZAPI_YAHOO_TTL defaults to 900 seconds
+per symbol and range in memory. Restarts clear the cache. Failed paid attempts
+also consume the cooldown, a stricter rule than Python. Credentialed requests
+reject redirects. HTTP errors omit URLs. There is no Jev integration or AI
+timer in this repo. Keep Jev on demand in the calling application.
+
+## Offline checks and release builds
 
 Run these commands from `collector/native` with the collector test environment
 installed. The HTTP comparison uses two disposable snapshots, first empty,
@@ -13,6 +46,10 @@ cargo build --locked
 cargo test --locked
 cargo clippy --locked --all-targets -- -D warnings
 ../.venv/bin/python parity.py
+../.venv/bin/python ingest_parity.py
+../.venv/bin/python live_parity.py
+cargo build --release --locked
+cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.35
 ```
 
 For manual evaluation with a test database initialized by the Python Store,
@@ -72,7 +109,23 @@ batch, records the failure and allows other jobs to continue.
 - The equity, fx and sectors jobs also accept a yahoo object keyed by
   display symbol with Yahoo chart response bodies. Unavailable symbols
   retain the prior quote on partial success.
-- Python still supplies upstream HTTP fetchers, API authorization, source
-  fallback logic and normalization for other raw formats. This fixture
-  worker does not switch or disable any live sources. Its per-job rollback
-  differs from Python's incremental writes on partial failure.
+
+## Coverage and limitations
+
+live_parity.py serves local responses for all fourteen jobs, compares stored
+documents, source names and points against the Python scheduler callbacks,
+then compares the readers on the same database for all populated chart IDs
+and four ranges. It also checks migration rollback, idle release polling,
+stale data, recovery, quota and concurrent startup. Use only disposable DBs
+with --mock PORT [JOBS...] or --mock-parallel PORT. Both modes write to DB,
+route upstream requests to loopback with dummy credentials, disable proxies
+and redirects and exit after one pass.
+
+Generated storage timestamps and actual_at are excluded from cross-writer
+comparisons. Midnight values tolerate 0.001 absolute difference for elapsed
+time. Live provider schemas, credentials, quotas, TLS, prolonged contention,
+Linux runtime and production integration remain unverified. Error messages
+are shorter. RSS parsing and malformed payload handling may differ, especially
+dates without offsets. The worker caps decoded responses at 32 MiB. Use UTC
+for comparison with the Python CBOE date. Config checks cover the repository
+schema and actual rules, not every malformed YAML variant.

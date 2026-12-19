@@ -23,6 +23,34 @@ impl Catalog {
     pub fn load(text: &str) -> Result<Self> {
         let cfg: Value = serde_yaml_ng::from_str(text)?;
         ensure!(cfg["indexes"].is_array(), "missing indexes");
+        for r in list(&cfg["actuals"]) {
+            ensure!(
+                r["fred"].is_string() ^ r["eurostat"].is_string(),
+                "actuals source"
+            );
+            ensure!(
+                matches!(field(r, "country")?, "USD" | "EUR") && !field(r, "match")?.is_empty(),
+                "actuals match"
+            );
+            ensure!(r.get("lag").is_none_or(Value::is_u64), "actuals lag");
+            ensure!(
+                r["exclude"].is_null()
+                    || r["exclude"].is_array()
+                        && list(&r["exclude"])
+                            .iter()
+                            .all(|x| x.as_str().is_some_and(|v| !v.is_empty())),
+                "actuals exclude"
+            );
+            for (k, allowed) in [
+                ("calc", &["level", "pct_prev", "pct_yoy", "diff_k"][..]),
+                ("fmt", &["pct1", "pct2", "k"]),
+                ("freq", &["m", "q", "d"]),
+            ] {
+                if r.get(k).is_some() {
+                    ensure!(allowed.contains(&field(r, k)?), "actuals {k}")
+                }
+            }
+        }
         let mut series = HashMap::new();
         let mut add =
             |id: &str, prefix: &str, name: &str, unit: &str, transform: &str| -> Result<()> {

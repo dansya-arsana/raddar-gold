@@ -70,7 +70,7 @@ pub fn ratio(a: &Points, b: &Points) -> Result<Points> {
     Ok(out)
 }
 
-fn quotes(db: &Connection, cat: &Catalog, job: &str, data: &V, ts: &str) -> Result<()> {
+pub(crate) fn quotes(db: &Connection, cat: &Catalog, job: &str, data: &V, ts: &str) -> Result<()> {
     let (key, prefix) = match job {
         "equity" => ("equity_quotes", "idx:"),
         "fx" => ("fx_quotes", "fx:"),
