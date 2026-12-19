@@ -6,6 +6,7 @@ from datetime import datetime, time, timedelta, timezone
 
 from collector.changes import apply_transform, bp_move, pct_change, ref_close
 from collector.config import CycleSeriesCfg, CycleTabCfg, IndexCfg, SectorGroupCfg
+from collector.engine import quote_references
 from collector.store import Store
 
 log = logging.getLogger(__name__)
@@ -34,8 +35,9 @@ def _quote_rows(store: Store, instruments: list[IndexCfg], doc_key: str, prefix:
             row = {"symbol": item.symbol, "name": item.name, "last": quote["last"],
                    "source": quote["source"], "delayed": quote["delayed"],
                    "updated_at": doc.updated_at}
-            for horizon in HORIZONS:
-                row[f"chg_{horizon}"] = pct_change(quote["last"], ref_close(closes, asof, horizon))
+            refs = quote_references(closes, asof, HORIZONS)
+            for horizon, ref in zip(HORIZONS, refs, strict=True):
+                row[f"chg_{horizon}"] = pct_change(quote["last"], ref)
         except (KeyError, TypeError, ValueError) as exc:
             # one malformed row must degrade that row, never 500 the dashboard
             log.warning("skipping malformed %s quote for %s: %s", doc_key, item.symbol, exc)
