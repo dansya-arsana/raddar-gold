@@ -27,8 +27,21 @@ def verify(port, started):
                 fresh.add(row["name"])
     if not health["ok"] or JOBS - fresh:
         raise SystemExit(f"unhealthy or pending, missing fresh successes {sorted(JOBS - fresh)}")
-    if len(get("/api/dashboard")["panels"]) != 11:
+    dash = get("/api/dashboard")
+    panels = dash["panels"]
+    if not dash.get("as_of") or len(panels) != 11:
         raise SystemExit("panel count mismatch")
+    if not {"gold", "credit", "pos", "econ"} <= {tab["id"] for tab in panels["cycle"]["tabs"]}:
+        raise SystemExit("missing Radar cycle tabs")
+    if not any(row["symbol"] == "DXY" and row.get("last") is not None for row in panels["fx"]["rows"]):
+        raise SystemExit("missing DXY")
+    for symbol in ("real-10y", "breakeven-10y", "vix", "gold-silver", "t10y2y", "DXY"):
+        series = get(f"/api/series/{symbol}?range=1y")
+        if series["id"] != symbol or not isinstance(series["points"], list):
+            raise SystemExit(f"bad series contract for {symbol}")
+        if not get(f"/api/series/{symbol}?range=max")["points"]:
+            raise SystemExit(f"missing history for {symbol}")
+    print("Radar dashboard, DXY, four tabs and six series contracts passed")
     if not get("/api/series/SPX?range=max")["points"] or not get("/api/recessions")["bands"]:
         raise SystemExit("missing chart history")
     print("14 jobs succeeded since start, 11 panels, SPX and recession history available")

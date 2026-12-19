@@ -1,0 +1,23 @@
+[Unit]
+Description=Radar Gold loopback reader
+Conflicts=radar-terminal.service
+After=radar-terminal.service
+StartLimitIntervalSec=900
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=radar
+Group=radar
+WorkingDirectory=/opt/radar-terminal/native
+Environment=TZ=UTC
+ExecStartPre=/usr/bin/test -s /var/lib/radar-terminal/native.db
+ExecStart=/opt/radar-terminal/native/gold-reader /opt/radar-terminal/native/config.yaml /var/lib/radar-terminal/native.db 8840
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+UMask=0027
+
+[Install]
+WantedBy=multi-user.target
