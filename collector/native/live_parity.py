@@ -48,6 +48,17 @@ def fixture(url, params=None, post=False):
     filename = next((f for k, f in FILES.items() if k in url),
                     "aave_reserve_data.json" if post else "rss_ft.xml")
     data = (FIX / filename).read_bytes()
+    if filename == "yahoo_spx.json":
+        obj = json.loads(data)
+        row = obj["chart"]["result"][0]
+        row["meta"]["regularMarketTime"] = int(NOW.timestamp())
+        row["timestamp"] = [int(NOW.timestamp()) - n*86400 for n in (2, 1, 0)]
+        return json.dumps(obj).encode()
+    if filename == "fred_dgs10.json":
+        obj = json.loads(data)
+        for n, row in enumerate(reversed(obj["observations"])):
+            row["date"] = str(NOW.date() - timedelta(days=n))
+        return json.dumps(obj).encode()
     if filename == "midnight_books.json":
         body = json.loads(data)
         for row in body["data"]:
@@ -70,7 +81,23 @@ class Handler(BaseHTTPRequestHandler):
         if post:
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             assert "listed: true" in body.get("query", "") or body["method"] == "eth_call"
-        if "api.zapi.ink" in self.path:
+        if self.mode in ("blocked","legacy","reject") and ("aaii.com" in self.path or "cftc.gov" in self.path):
+            self.send_error(403)
+            return
+        if self.mode == "mandatory" and "stlouisfed" in self.path:
+            self.send_error(503)
+            return
+        if "/finance:cftc/legacy" in self.path:
+            assert self.headers["x-api-key"] == "fixture"
+            code = q.pop("code")[0]
+            assert q.pop("from") == [str(NOW.date()-timedelta(days=730))]
+            assert q == dict(page=["1"], length=["1000"], combined=["false"], fields=["positions"])
+            if self.mode == "reject":
+                self.send_error(429)
+                return
+            item = dict(code=code, date=str(NOW.date()), nonCommercialLong=5, nonCommercialShort=8, nonCommercialNet=-3)
+            data = json.dumps(dict(project="finance:cftc", data=dict(page=1, items=[item]))).encode()
+        elif "api.zapi.ink" in self.path:
             assert self.headers["x-api-key"] == "fixture"
             if self.mode == "paid_down":
                 self.send_error(503)
@@ -144,9 +171,9 @@ def test(folder, port):
     assert actual.doc("sentinel").payload == {"keep": 1}
     expected.put_doc("sentinel", {"keep": 1}, "legacy")
 
-    def run(*jobs, success=True):
+    def run(*jobs, success=True, cot=False):
         p = subprocess.run([BIN, CONFIG, db, "--mock", str(port), *jobs],
-                           env={"ZAPI_YAHOO_TTL": "900"}, capture_output=True, timeout=60)
+                           env={"ZAPI_YAHOO_TTL": "900", "ZAPI_CFTC": "1" if cot else "0"}, capture_output=True, timeout=60)
         assert (p.returncode == 0) == success, p.stderr
         assert b"api_key" not in p.stderr
         return p
@@ -189,6 +216,46 @@ def test(folder, port):
     Handler.mode = "normal"
     run("news", "equity", "refs", "macro_history", "fx")
     assert all(r["last_success"] > (r["last_error_at"] or "") for r in actual.statuses())
+    Handler.calls.clear()
+    Handler.mode = "blocked"
+    run("cycle")
+    assert not any("api.zapi.ink" in u for u, _ in Handler.calls)
+    assert actual.status("cycle")["active_source"].count(",") == 6
+    Handler.mode = "legacy"
+    run("cycle", "cycle", cot=True)
+    assert sum("/finance:cftc/legacy" in u for u, _ in Handler.calls) == 6
+    assert actual.status("cycle")["active_source"] == "limited:aaii-spread"
+    assert actual.points("cycle:cot-gold")[NOW.date()] == -3
+    Handler.calls.clear()
+    Handler.mode = "reject"
+    run("cycle", "cycle", cot=True)
+    assert sum("/finance:cftc/legacy" in u for u, _ in Handler.calls) == 6
+    assert actual.points("cycle:cot-gold")[NOW.date()] == -3
+    compare(actual, db)
+    from urllib.request import build_opener, ProxyHandler
+    from smoke import process
+    with process(HERE / "target/debug/gold-reader", CONFIG, db, "0") as reader:
+        base = "http://" + reader.stdout.readline().strip()
+        def get(path):
+            with build_opener(ProxyHandler({})).open(base + path, timeout=5) as res:
+                return json.load(res)
+        health = get("/healthz")
+        assert health["ok"] and health["status"] == "limited"
+        cycle = get("/api/dashboard")["panels"]["cycle"]
+        limited = [r for t in cycle["tabs"] for p in t["panels"] for r in p["rows"]
+                   if r.get("status") == "limited"]
+        assert len(limited) == 7 and all(r["value"] is None for r in limited)
+        assert next(r for r in limited if r["id"] == "cot-gold")["observed_on"] == str(NOW.date())
+        actual.conn.execute("DELETE FROM series_points WHERE series_id='cycle:vix'")
+        for year in (2000, 2999):
+            actual.conn.execute("INSERT OR REPLACE INTO series_points VALUES('cycle:vix',?,5)",(str(year)+"-01-01",))
+            actual.conn.commit()
+            health = get("/healthz")
+            assert not health["ok"] and "vix" in health["stale_required"]
+    Handler.mode = "mandatory"
+    run("cycle", success=False)
+    assert "vix" in actual.status("cycle")["last_error"]
+    Handler.mode = "normal"
     expected.conn.close()
     actual.conn.close()
     bad = folder / "bad.db"

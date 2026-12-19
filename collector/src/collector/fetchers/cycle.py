@@ -11,6 +11,9 @@ from collector.http import GetBytes, GetText
 from collector.store import Store
 
 
+OPTIONAL = {"aaii-spread": 7, **{f"cot-{s}": 4 for s in ("gold", "silver", "usd", "gbp", "vix", "crude")}}
+
+
 async def _fetch_one(
     cfg: CycleSeriesCfg,
     fred_api_key: str,
@@ -47,9 +50,19 @@ async def fetch_cycle(
     today: date | None = None,
 ) -> str:
     errors: list[str] = []
+    missing = []
     for cfg in series:
         try:
             pts = await _fetch_one(cfg, fred_api_key, get_text, get_bytes, today)
+            if cfg.id in OPTIONAL and not pts:
+                raise ValueError("empty optional series")
+        except Exception as exc:
+            if cfg.id in OPTIONAL:
+                missing.append(cfg.id)
+            else:
+                errors.append(f"{cfg.id}: {exc}")
+            continue
+        try:
             if cfg.valid_range:
                 lo, hi = cfg.valid_range
                 pts = [(d, v) for d, v in pts if lo <= v <= hi]
@@ -59,4 +72,4 @@ async def fetch_cycle(
             errors.append(f"{cfg.id}: {exc}")
     if errors:
         raise RuntimeError(f"{len(errors)}/{len(series)} cycle series failed: {'; '.join(errors)}")
-    return "cycle"
+    return "limited:" + ",".join(missing) if missing else "cycle"

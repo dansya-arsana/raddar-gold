@@ -2,10 +2,20 @@
 import json
 import sys
 import time
-from datetime import datetime
+from datetime import date, datetime, timezone
+import math
 from urllib.request import ProxyHandler, build_opener
 
 JOBS = set("equity bonds macro actuals news macro_history defi midnight refs refs_history morpho cycle fx sectors".split())
+
+
+def recent(point, today):
+    try:
+        day, val = point
+        return (type(val) in (float, int) and math.isfinite(val)
+                and 0 <= (today - date.fromisoformat(day)).days <= 4)
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def verify(port, started):
@@ -33,12 +43,18 @@ def verify(port, started):
         raise SystemExit("panel count mismatch")
     if not {"gold", "credit", "pos", "econ"} <= {tab["id"] for tab in panels["cycle"]["tabs"]}:
         raise SystemExit("missing Radar cycle tabs")
-    if not any(row["symbol"] == "DXY" and row.get("last") is not None for row in panels["fx"]["rows"]):
+    today = datetime.now(timezone.utc).date()
+    print("Cycle:", panels["cycle"]["status"])
+    if not any(row["symbol"] == "DXY" and recent([row["observed_at"][:10], row["last"]], today)
+               and datetime.fromisoformat(row["observed_at"].replace("Z", "+00:00")).timestamp() <= now
+               for row in panels["fx"]["rows"]):
         raise SystemExit("missing DXY")
     for symbol in ("real-10y", "breakeven-10y", "vix", "gold-silver", "t10y2y", "DXY"):
         series = get(f"/api/series/{symbol}?range=1y")
         if series["id"] != symbol or not isinstance(series["points"], list):
             raise SystemExit(f"bad series contract for {symbol}")
+        if not series["points"] or not recent(series["points"][-1], today):
+            raise SystemExit(f"missing, stale or future observation for {symbol}")
         if not get(f"/api/series/{symbol}?range=max")["points"]:
             raise SystemExit(f"missing history for {symbol}")
     print("Radar dashboard, DXY, four tabs and six series contracts passed")

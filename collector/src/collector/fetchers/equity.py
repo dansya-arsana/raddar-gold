@@ -63,6 +63,8 @@ async def fetch_quotes(
         label = doc_key.removesuffix("_quotes")  # "equity_quotes" -> "equity", "fx_quotes" -> "fx"
         raise RuntimeError(f"all {label} symbols failed: {'; '.join(errors)}")
     store.put_doc(doc_key, quotes, source="+".join(sorted(sources_used)))
+    if doc_key == "fx_quotes" and any(e.startswith("DXY:") for e in errors):
+        raise RuntimeError("DXY not refreshed")
     return "+".join(sorted(sources_used))
 
 

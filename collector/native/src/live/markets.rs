@@ -36,7 +36,84 @@ fn zapi(v: &V) -> Result<V> {
     ingest::yahoo(&out)?;
     Ok(out)
 }
+const CODES: [&str; 6] = ["1170E1", "067651", "098662", "096742", "088691", "084691"];
+
+fn legacy(v: &V, code: &str, today: Date) -> Result<Points> {
+    ensure!(
+        v["project"] == "finance:cftc" && v["data"]["page"] == 1,
+        "wrong dataset"
+    );
+    ensure!(
+        v["data"]["code"].is_null() || v["data"]["code"] == code,
+        "code filter mismatch"
+    );
+    ensure!(
+        v["data"]["combined"].is_null()
+            || v["data"]["combined"] == false
+            || v["data"]["combined"] == "false",
+        "options not allowed"
+    );
+    let items = array(&v["data"]["items"])?;
+    ensure!(!items.is_empty() && items.len() <= 1000, "legacy count");
+    ensure!(
+        v["data"]["count"].is_null() || v["data"]["count"].as_u64() == Some(items.len() as u64),
+        "incomplete response"
+    );
+    let mut out = Points::new();
+    for row in items {
+        let d: Date = required(&row["date"])?.parse()?;
+        ensure!(
+            (0..=730).contains(&(today - d).num_days()) && row["code"] == code,
+            "unexpected observation"
+        );
+        let long = row["nonCommercialLong"].as_u64().context("long")?;
+        let short = row["nonCommercialShort"].as_u64().context("short")?;
+        let net = long as i128 - short as i128;
+        ensure!(
+            row["nonCommercialNet"].as_i64().map(i128::from) == Some(net),
+            "net mismatch"
+        );
+        ensure!(out.insert(d, net as f64).is_none(), "duplicate date");
+    }
+    Ok(out)
+}
 impl Http {
+    fn cot(&self, code: &str, today: Date) -> Result<Points> {
+        ensure!(
+            CODES.contains(&code)
+                && !self.zapi.is_empty()
+                && env::var("ZAPI_CFTC").as_deref() == Ok("1"),
+            "CFTC fallback off"
+        );
+        let key = ("legacy".to_string(), code.to_owned());
+        {
+            let mut cache = self.cache.lock().unwrap();
+            if let Some((at, v)) = cache.get(&key) {
+                if at.elapsed().as_secs() < 21600 {
+                    return legacy(v, code, today);
+                }
+            }
+            cache.insert(key.clone(), (Instant::now(), V::Null));
+        }
+        let body = self.request(
+            "https://api.zapi.ink/v1/finance:cftc/legacy",
+            &[
+                ("code", code),
+                ("from", &(today - Duration::days(730)).to_string()),
+                ("combined", "false"),
+                ("fields", "positions"),
+                ("page", "1"),
+                ("length", "1000"),
+            ],
+            None,
+            true,
+        )?;
+        let v = serde_json::from_slice(&body)?;
+        let data = legacy(&v, code, today)?;
+        self.cache.lock().unwrap().insert(key, (Instant::now(), v));
+        Ok(data)
+    }
+
     fn chart(&self, symbol: &str, range: &str) -> Result<V> {
         let url = format!(
             "https://query1.finance.yahoo.com/v8/finance/chart/{}",
@@ -166,7 +243,7 @@ impl Run<'_> {
                 .collect()
         };
         let mut data = json!({});
-        for r in rows {
+        for r in &rows {
             if let Some(sym) = r["yahoo"].as_str() {
                 if let Ok(v) = self.h.chart(sym, "1y") {
                     data[required(&r["symbol"])?] = v
@@ -181,6 +258,10 @@ impl Run<'_> {
         )?;
         ingest::quotes(&tx, self.cat, name, &data, &iso(self.now))?;
         tx.commit()?;
+        ensure!(
+            name != "fx" || data.get("DXY").is_some() || !rows.iter().any(|r| r["symbol"] == "DXY"),
+            "DXY not refreshed"
+        );
         Ok("yahoo".into())
     }
     pub(super) fn bonds(&self) -> Result<String> {
@@ -262,7 +343,11 @@ impl Run<'_> {
                 true,
             )?;
         } else if let Some(code) = r["cftc"].as_str() {
-            let body=h.get("https://publicreporting.cftc.gov/resource/6dca-aqww.json",&[("cftc_contract_market_code",code),("$select","report_date_as_yyyy_mm_dd,noncomm_positions_long_all,noncomm_positions_short_all"),("$order","report_date_as_yyyy_mm_dd"),("$limit","5000")])?;
+            let body=h.get("https://publicreporting.cftc.gov/resource/6dca-aqww.json",&[
+                ("cftc_contract_market_code",code),
+                ("$select","report_date_as_yyyy_mm_dd,noncomm_positions_long_all,noncomm_positions_short_all"),
+                ("$order","report_date_as_yyyy_mm_dd"),("$limit","5000")
+            ]).unwrap_or(V::Null);
             for x in list(&body) {
                 if let (Ok(d), Ok(a), Ok(b)) = (
                     date(&x["report_date_as_yyyy_mm_dd"]),
@@ -270,6 +355,19 @@ impl Run<'_> {
                     number(&x["noncomm_positions_short_all"]),
                 ) {
                     p.insert(d, a - b);
+                }
+            }
+            let today = self.now.date_naive();
+            p.retain(|day, _| *day <= today);
+            if p.keys()
+                .next_back()
+                .is_none_or(|d| (today - *d).num_days() > 4)
+            {
+                if let Ok(extra) = h.cot(code, today) {
+                    // Keep official values on overlapping dates.
+                    for (d, v) in extra {
+                        p.entry(d).or_insert(v);
+                    }
                 }
             }
         } else if let Some(name) = r["cboe"].as_str() {
@@ -290,6 +388,7 @@ impl Run<'_> {
     }
     pub(super) fn history(&self, cycle: bool) -> Result<String> {
         let mut errors = vec![];
+        let mut missing = vec![];
         for r in list(&self.c[if cycle { "cycle_series" } else { "series" }]) {
             let id = required(&r["id"])?;
             let range = &r["valid_range"];
@@ -298,15 +397,16 @@ impl Run<'_> {
             } else {
                 Some((number(&range[0])?, number(&range[1])?))
             };
-            if self
-                .series(r)
-                .and_then(|p| self.points(&self.cat.series[id].key, &p, limits))
-                .is_err()
-            {
-                errors.push(id)
+            match self.series(r) {
+                Ok(p) => self.points(&self.cat.series[id].key, &p, limits)?,
+                Err(_) if cycle && crate::catalog::optional_days(id).is_some() => missing.push(id),
+                Err(_) => errors.push(id),
             }
         }
         ensure!(errors.is_empty(), "series failed: {}", errors.join(", "));
+        if !missing.is_empty() {
+            return Ok(format!("limited:{}", missing.join(",")));
+        }
         Ok(if cycle { "cycle" } else { "fred" }.into())
     }
 }
@@ -314,6 +414,27 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_contract() -> Result<()> {
+        let today = "2026-12-16".parse()?;
+        let item = json!({"code":"088691","date":"2026-12-16","nonCommercialLong":11,"nonCommercialShort":25,"nonCommercialNet":-14});
+        let mut v = json!({"project":"finance:cftc","data":{"page":1,"items":[item]}});
+        assert_eq!(legacy(&v, "088691", today)?[&today], -14.);
+        assert!(legacy(&v, "067651", today).is_err());
+        assert!(legacy(&v, "088691", "2026-12-15".parse()?).is_err());
+        for (k, x) in [
+            ("nonCommercialNet", json!(12)),
+            ("nonCommercialShort", json!(-1)),
+            ("date", V::Null),
+        ] {
+            let mut changed = v.clone();
+            changed["data"]["items"][0][k] = x;
+            assert!(legacy(&changed, "088691", today).is_err());
+        }
+        v["data"]["items"] = json!([item, item]);
+        assert!(legacy(&v, "088691", today).is_err());
+        Ok(())
+    }
     #[test]
     fn fallback_separates_latest_tick_from_daily_history() -> Result<()> {
         let chart = zapi(&json!({"candles":[

@@ -27,7 +27,9 @@ backup and rehearse on a disposable copy. These are separate process roles.
   series and recession bands. Roll back by stopping the native pair and
   resuming the original service on the compatible database or its backup.
 
-Only the worker needs FRED_API_KEY. Yahoo runs first. ZAPI_API_KEY enables
+In standalone mode only the worker needs FRED_API_KEY. Radar instead
+injects keys in its restricted socket gateway. See RELEASE.md for optional
+Cycle availability, freshness and the default-off ZAPI_CFTC switch. Yahoo runs first. ZAPI_API_KEY enables
 fallback only for ZAPI_YAHOO_SYMBOLS (default DX-Y.NYB,GC=F,SI=F). Empty
 allowlist disables fallback. Positive ZAPI_YAHOO_TTL defaults to 900 seconds
 per symbol and range in memory. Restarts clear the cache. Failed paid attempts

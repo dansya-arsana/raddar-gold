@@ -95,6 +95,24 @@ def create_app(store: Store, cfg: Config) -> FastAPI:
     @app.get("/healthz")
     def healthz() -> dict:
         fetchers = store.statuses()
-        return {"ok": all(_fetcher_healthy(f) for f in fetchers), "fetchers": fetchers}
+        health = {"ok": all(_fetcher_healthy(f) for f in fetchers), "fetchers": fetchers}
+        if any(f["name"] == "cycle" for f in fetchers):
+            now = datetime.now(timezone.utc)
+            bad = []
+            for key in ("DXY", "vix", "t10y2y", "real-10y", "breakeven-10y", "gold-silver"):
+                prefix = "fx" if key == "DXY" else "cycle"
+                day = max(store.points(f"{prefix}:{key}"), default=None)
+                if not day or not 0 <= (now.date()-day).days <= 4:
+                    bad.append(key)
+            doc = store.doc("fx_quotes")
+            try:
+                stamp = datetime.fromisoformat(doc.payload["DXY"]["ts"].replace("Z", "+00:00"))
+                if stamp > now or (now.date()-stamp.astimezone(timezone.utc).date()).days > 4:
+                    bad.append("DXY.quote")
+            except (ValueError, KeyError, AttributeError, TypeError):
+                bad.append("DXY.quote")
+            health.update(stale_required=bad, ok=health["ok"] and not bad)
+            health["status"] = dashboard()["panels"]["cycle"]["status"] if health["ok"] else "unhealthy"
+        return health
 
     return app

@@ -37,7 +37,44 @@ fn read(db: &Connection, cat: &Catalog, req: Request, now: DateTime<Utc>) -> Res
                 None | Some("") => true,
                 Some(t) => s["last_success"].as_str().is_some_and(|x| x >= t),
             });
-            json!({"ok":ok,"fetchers":rows})
+            let mut health = json!({"ok":ok,"fetchers":rows});
+            if rows.iter().any(|r| r["name"] == "cycle") {
+                let mut bad = vec![];
+                for id in [
+                    "DXY",
+                    "vix",
+                    "t10y2y",
+                    "real-10y",
+                    "breakeven-10y",
+                    "gold-silver",
+                ] {
+                    let key = if id == "DXY" { "fx" } else { "cycle" };
+                    let p = points(db, &format!("{key}:{id}"))?;
+                    if p.keys()
+                        .next_back()
+                        .is_none_or(|d| !(0..=4).contains(&(now.date_naive() - *d).num_days()))
+                    {
+                        bad.push(id);
+                    }
+                }
+                let doc = document(db, "fx_quotes")?;
+                let stamp = doc["data"]["DXY"]["ts"]
+                    .as_str()
+                    .and_then(|x| x.parse::<DateTime<Utc>>().ok());
+                if stamp
+                    .is_none_or(|t| t > now || (now.date_naive() - t.date_naive()).num_days() > 4)
+                {
+                    bad.push("DXY.quote")
+                }
+                health["stale_required"] = json!(bad);
+                health["ok"] = json!(ok && bad.is_empty());
+                health["status"] = if ok && bad.is_empty() {
+                    panels::cycle(db, cat, now.date_naive())?["status"].clone()
+                } else {
+                    json!("unhealthy")
+                };
+            }
+            health
         }
         Request::Recessions => bands(points(db, "cycle:usrec")?),
         Request::Series(id, range) => {

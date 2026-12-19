@@ -82,7 +82,7 @@ rewrites terminal.env and re-enables radar-terminal.service.
   radar-gold-collector.service. Confirm both active and the legacy unit inactive.
   Use `python3 ready.py 8840 START_EPOCH` with the recorded time, repeating
   from the latest worker start on any restart. Verify recent 1y observations
-  separately. The gate checks 1y shapes and nonempty max histories.
+  separately. The gate checks current mandatory observations and nonempty max histories.
 - Leave RADAR_TERMINAL_COLLECTOR unset or exactly http://127.0.0.1:8840
   without a trailing slash. The Rust provider accepts a numeric loopback port.
   Check the authorized Radar route /api/terminal/series?id=DXY&range=5y
@@ -95,3 +95,20 @@ rewrites terminal.env and re-enables radar-terminal.service.
   disable both, verify 8840 is free, restore the previous Radar release and
   restore radar-terminal.service to its previous enablement and active state.
   Confirm it uses the original DB. Keep the native pair disabled.
+
+## Partial Cycle availability
+
+Only aaii-spread and cot-{gold,silver,usd,gbp,crude,vix} are optional.
+A failed download, missing point, future date or excessive age clears the
+summary values. Check status=limited and observed_on on those dashboard rows.
+Historical points remain available for charts. The cycle job timestamp records
+a poll, never the observation date. AAII allows 7 calendar days and COT 4.
+Health and ready.py check six mandatory daily series and the actual DXY
+quote timestamp against UTC (4 calendar days maximum, no future dates).
+Retain the independent account, news and release gates.
+
+ZAPI_CFTC=1 opts in to the Legacy futures-only fallback on a failed, empty
+or old CFTC result. It requests the last 730 days, up to 1000 positions per
+contract on page 1. Existing older history remains available locally.
+Each of six codes has an in-memory six-hour cooldown including failures.
+Restarts clear it. Default is off. Python rollback does not call this fallback.

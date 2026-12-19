@@ -34,6 +34,9 @@ fn quotes(db: &Connection, doc: &V, items: &V, prefix: &str) -> Result<V> {
         }
         let p = points(db, &format!("{prefix}:{id}"))?;
         let mut row = json!({"symbol":id,"name":item["name"],"last":q["last"],"source":q["source"],"delayed":q["delayed"],"updated_at":doc["updated_at"]});
+        if id == "DXY" {
+            row["observed_at"] = q["ts"].clone();
+        }
         for (key, days) in [("1d", 1), ("1w", 7), ("ytd", 0), ("1y", 365)] {
             row[format!("chg_{key}")] = json!(pct(last, reference(&p, day, days)));
         }
@@ -98,7 +101,17 @@ fn refs(db: &Connection) -> Result<V> {
     Ok(panel(&doc, "rows", V::Array(rows)))
 }
 
-fn cycle(db: &Connection, cat: &Catalog) -> Result<V> {
+pub(super) fn cycle(db: &Connection, cat: &Catalog, today: NaiveDate) -> Result<V> {
+    let status = statuses(db)?
+        .into_iter()
+        .find(|s| s["name"] == "cycle")
+        .unwrap_or_default();
+    let failed = status["active_source"]
+        .as_str()
+        .unwrap_or("")
+        .strip_prefix("limited:")
+        .unwrap_or("");
+    let mut limited = false;
     let mut tabs = vec![];
     for tab in list(&cat.cfg["cycle_tabs"]) {
         let mut panels = vec![];
@@ -120,17 +133,28 @@ fn cycle(db: &Connection, cat: &Catalog) -> Result<V> {
                             json!(reference(&p, d, days).map(|b| round2(v - b)));
                     }
                 }
+                if let Some(days) = gold_reader::catalog::optional_days(id) {
+                    let d = p.keys().next_back();
+                    let unavailable = failed.split(',').any(|x| x == id)
+                        || d.is_none_or(|d| !(0..=days).contains(&(today - *d).num_days()));
+                    row["observed_on"] = json!(d);
+                    row["status"] = json!(if unavailable { "limited" } else { "ok" });
+                    if unavailable {
+                        limited = true;
+                        for k in ["value", "chg_1m", "chg_1y"] {
+                            row[k] = V::Null;
+                        }
+                    }
+                }
                 rows.push(row);
             }
             panels.push(json!({"title":part["title"],"rows":rows}));
         }
         tabs.push(json!({"id":tab["id"],"label":tab["label"],"panels":panels}));
     }
-    let status = statuses(db)?
-        .into_iter()
-        .find(|s| s["name"] == "cycle")
-        .unwrap_or_default();
-    Ok(json!({"tabs":tabs,"updated_at":status["last_success"],"source":"cycle"}))
+    Ok(
+        json!({"tabs":tabs,"updated_at":status["last_success"],"source":"cycle","status":if limited{"limited"}else{"ok"}}),
+    )
 }
 
 fn calendar(db: &Connection, now: DateTime<Utc>) -> Result<V> {
@@ -165,7 +189,7 @@ pub fn dashboard(db: &Connection, cat: &Catalog, now: DateTime<Utc>) -> Result<V
     "equity":{"rows":quotes(db,&equity,&cat.cfg["indexes"],"idx")?,"updated_at":equity["updated_at"]},
     "fx":panel(&fx,"rows",quotes(db,&fx,&cat.cfg["fx"],"fx")?),
     "sectors":panel(&sectors,"groups",V::Array(groups)),
-    "bonds":bonds(db)?,"refs":refs(db)?,"cycle":cycle(db,cat)?,"macro":calendar(db,now)?
+    "bonds":bonds(db)?,"refs":refs(db)?,"cycle":cycle(db,cat,now.date_naive())?,"macro":calendar(db,now)?
     });
     for (name, key, field) in [
         ("news", "news", "items"),

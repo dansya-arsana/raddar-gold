@@ -39,8 +39,10 @@ export function renderCycle(cycle) {
           ${panel.rows.map((r, ri) => {
             const m = fmtChg(r.chg_1m, r.unit);
             const y = fmtChg(r.chg_1y, r.unit);
+            const note = [r.status === "limited" ? "LIMITED" : "", r.observed_on].filter(Boolean).join(" · ");
+            const detail = note ? `<br><small class="muted">${esc(note)}</small>` : "";
             return `<tr class="release clickable" data-p="${pi}" data-r="${ri}">` +
-              `<td class="sym">${esc(r.name)}${r.overlay ? ` <span class="muted">⇄</span>` : ""}</td>` +
+              `<td class="sym">${esc(r.name)}${r.overlay ? ` <span class="muted">⇄</span>` : ""}${detail}</td>` +
               `<td>${fmtVal(r.value, r.unit)}</td>` +
               `<td class="${m.cls}">${m.text}</td>` +
               `<td class="${y.cls}">${y.text}</td></tr>`;

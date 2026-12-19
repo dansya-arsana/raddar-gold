@@ -2,6 +2,13 @@ use anyhow::{ensure, Context, Result};
 use serde_json::Value;
 use std::collections::HashMap;
 
+pub fn optional_days(id: &str) -> Option<i64> {
+    match id {
+        "aaii-spread" => Some(7),
+        "cot-gold" | "cot-silver" | "cot-usd" | "cot-gbp" | "cot-crude" | "cot-vix" => Some(4),
+        _ => None,
+    }
+}
 pub struct Series {
     pub key: String,
     pub name: String,

@@ -8,6 +8,7 @@ from collector.changes import apply_transform, bp_move, pct_change, ref_close
 from collector.config import CycleSeriesCfg, CycleTabCfg, IndexCfg, SectorGroupCfg
 from collector.engine import quote_references
 from collector.store import Store
+from collector.fetchers.cycle import OPTIONAL
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +36,8 @@ def _quote_rows(store: Store, instruments: list[IndexCfg], doc_key: str, prefix:
             row = {"symbol": item.symbol, "name": item.name, "last": quote["last"],
                    "source": quote["source"], "delayed": quote["delayed"],
                    "updated_at": doc.updated_at}
+            if item.symbol == "DXY":
+                row["observed_at"] = quote["ts"]
             refs = quote_references(closes, asof, HORIZONS)
             for horizon, ref in zip(HORIZONS, refs, strict=True):
                 row[f"chg_{horizon}"] = pct_change(quote["last"], ref)
@@ -178,8 +181,21 @@ def _cycle_panel(
             panels.append({"title": panel.title, "rows": rows})
         tabs.append({"id": tab.id, "label": tab.label, "panels": panels})
     status = store.status("cycle")
+    failed = ((status or {}).get("active_source") or "").removeprefix("limited:").split(",")
+    limited = False
+    today = datetime.now(timezone.utc).date()
+    for tab in tabs:
+        for panel in tab["panels"]:
+            for row in panel["rows"]:
+                key = row["id"]
+                if key in OPTIONAL:
+                    day = max(store.points("cycle:" + key), default=None)
+                    row.update(observed_on=day.isoformat() if day else None, status="ok")
+                    if key in failed or day is None or not 0 <= (today-day).days <= OPTIONAL[key]:
+                        row.update(status="limited", value=None, chg_1m=None, chg_1y=None)
+                        limited = True
     return {"tabs": tabs, "updated_at": status["last_success"] if status else None,
-            "source": "cycle"}
+            "status": "limited" if limited else "ok", "source": "cycle"}
 
 
 def _doc_panel(store: Store, key: str, list_key: str) -> dict:
