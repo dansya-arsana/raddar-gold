@@ -21,10 +21,23 @@ log = logging.getLogger(__name__)
 
 def build() -> tuple[FastAPI, AsyncIOScheduler]:
     cfg = load_config(os.environ.get("CONFIG_PATH", "../config.yaml"))
+    lease = None
+    if cfg.db_path != ":memory:" and os.name == "posix":
+        import fcntl
+        path = Path(cfg.db_path).resolve()
+        if path.exists() and path.stat().st_nlink != 1:
+            raise RuntimeError("database has hard links")
+        lease = Path(str(path) + ".collector.lock").open("ab")
+        try:
+            fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            lease.close()
+            raise RuntimeError("collector lock unavailable") from None
     store = Store(cfg.db_path)
     if not os.environ.get("FRED_API_KEY"):
         log.warning("FRED_API_KEY not set; FRED-backed macro series and the US bond yield will fail")
     app = create_app(store, cfg)
+    app.state.collector_lock = lease
     scheduler = AsyncIOScheduler(timezone="UTC")
     register_jobs(scheduler, cfg, store, get_text, post_json, get_bytes, os.environ.get("FRED_API_KEY", ""))
     # FastAPI dropped add_event_handler; router.on_startup/on_shutdown lists

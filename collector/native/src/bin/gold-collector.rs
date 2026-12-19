@@ -22,6 +22,7 @@ fn main() -> Result<()> {
         }
         _ => anyhow::bail!("invalid mode"),
     };
+    let _lease = writer::lease(path)?;
     let db = Connection::open(path)?;
     writer::init(&db)?;
     if args[2] == "--migrate" {
@@ -45,6 +46,12 @@ fn main() -> Result<()> {
     }
     drop(db);
     // One blocking thread per cadence, one connection per thread, never a transaction over HTTP.
+    // A dead scheduler thread would otherwise leave the rest running indefinitely.
+    let report = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        report(info);
+        std::process::exit(1);
+    }));
     let start = Instant::now();
     let connections = jobs
         .into_iter()

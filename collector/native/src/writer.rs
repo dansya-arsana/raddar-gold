@@ -4,12 +4,45 @@ use anyhow::{ensure, Context, Result};
 use rusqlite::{params, Connection};
 use serde_json::Value;
 
+// Keep the advisory lock separate from SQLite's byte-range locks.
+pub fn lease(path: &str) -> Result<std::fs::File> {
+    use std::os::unix::fs::MetadataExt;
+    ensure!(
+        !path.is_empty() && !path.starts_with("file:") && path != ":memory:",
+        "expected local database path"
+    );
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?;
+    ensure!(
+        file.metadata()?.is_file() && file.metadata()?.nlink() == 1,
+        "expected regular database without hard links"
+    );
+    let mut name = std::fs::canonicalize(path)?.into_os_string();
+    name.push(".collector.lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(name)?;
+    lock.try_lock().context("collector lock unavailable")?;
+    Ok(lock)
+}
+
 pub fn init(db: &Connection) -> Result<()> {
     let tx = db.unchecked_transaction()?;
     tx.execute_batch("
  CREATE TABLE IF NOT EXISTS series_points(series_id TEXT NOT NULL,d TEXT NOT NULL,value REAL NOT NULL,PRIMARY KEY(series_id,d));
  CREATE TABLE IF NOT EXISTS docs(key TEXT PRIMARY KEY,payload TEXT NOT NULL,updated_at TEXT NOT NULL,source TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS fetcher_status(name TEXT PRIMARY KEY,last_success TEXT,last_error TEXT,last_error_at TEXT,active_source TEXT);")?;
+    validate(&tx)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn validate(tx: &Connection) -> Result<()> {
     // Current Python schema has no version marker. Verify conflict targets without writing.
     for (table, columns, key) in [
         ("docs", "key,payload,updated_at,source", "key"),
@@ -20,9 +53,30 @@ pub fn init(db: &Connection) -> Result<()> {
             "name",
         ),
     ] {
+        let mut stmt = tx.prepare(&format!("PRAGMA table_xinfo({table})"))?;
+        let mut rows = stmt.query([])?;
+        let mut names = Vec::new();
+        while let Some(row) = rows.next()? {
+            let name: String = row.get(1)?;
+            let ty: String = row.get(2)?;
+            let required = table == "series_points" || (table == "docs" && name != "key");
+            let pk = key.split(',').position(|v| v == name).map_or(0, |i| i + 1);
+            ensure!(
+                ty.eq_ignore_ascii_case(if name == "value" { "REAL" } else { "TEXT" })
+                    && row.get::<_, bool>(3)? == required
+                    && row.get::<_, usize>(5)? == pk
+                    && row.get::<_, i32>(6)? == 0,
+                "incompatible {table}.{name}"
+            );
+            names.push(name);
+        }
+        ensure!(names.join(",") == columns, "incompatible {table} columns");
         tx.prepare(&format!("INSERT INTO {table} ({columns}) SELECT {columns} FROM {table} WHERE 0 ON CONFLICT({key}) DO NOTHING"))?;
     }
-    tx.commit()?;
+    ensure!(
+        tx.query_row("PRAGMA quick_check(1)", [], |r| r.get::<_, String>(0))? == "ok",
+        "SQLite quick_check failed"
+    );
     Ok(())
 }
 

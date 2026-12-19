@@ -1,6 +1,6 @@
 # Gold Terminal native backend
 
-The UI and default service are unchanged. The Rust worker and reader use
+The UI is unchanged. Both POSIX schedulers now share an advisory lock. The Rust worker and reader use
 the same config and SQLite file. Neither requires a Python runtime.
 
 ## Integration for the coordinated cutover
@@ -64,7 +64,7 @@ cargo run --locked -- ../../config.yaml /path/to/fixture.db 8787
 The server binds to 127.0.0.1. As in the collector, CORS allows all origins
 for GET. Use only non-sensitive fixture data. Each request opens a read-only
 SQLite connection and reads a single transaction snapshot. Stop the process
-to discard the reader. The Python service needs no changes.
+to discard the reader. Use the updated Python entry point for mutual exclusion.
 
 - GET /api/dashboard returns all eleven panels.
 - GET /api/series/{id} accepts range=1y, 5y, 10y (default) or max.
@@ -129,3 +129,24 @@ are shorter. RSS parsing and malformed payload handling may differ, especially
 dates without offsets. The worker caps decoded responses at 32 MiB. Use UTC
 for comparison with the Python CBOE date. Config checks cover the repository
 schema and actual rules, not every malformed YAML variant.
+
+## Release checks
+
+See RELEASE.md for the rollout gate. After the above builds, run these
+from collector/native with no DB_PATH or CONFIG_PATH overrides.
+
+```sh
+../.venv/bin/python smoke.py
+../.venv/bin/python recovery.py
+env -u FRED_API_KEY -u ZAPI_API_KEY cargo test --locked --test public -- --ignored --nocapture
+sh package.sh
+```
+
+The optional public test uses the repository calendar, RSS and Yahoo FX
+GETs in memory. Each group can pass with partial coverage. Recovery uses
+a synthetic Python Store with uncheckpointed WAL changes, SQLite backups,
+both lock directions, kill/restart during a blocked mock request, three
+parallel startup rounds under dashboard traffic and a restored Python Store.
+Both native roles check the original column layout, types, nullability,
+primary keys and SQLite quick_check at startup. Extra columns fail closed.
+The optional smoke and readiness helpers use Python 3.10+ standard library.

@@ -124,7 +124,7 @@ async fn main() -> Result<()> {
         .unwrap_or_else(|| "8787".into())
         .parse::<u16>()?;
     let catalog = Catalog::load(&std::fs::read_to_string(config)?)?;
-    statuses(&open(&db)?)?;
+    gold_reader::writer::validate(&open(&db)?)?;
     let app = Router::new()
         .route("/api/series/{id}", get(series))
         .route(

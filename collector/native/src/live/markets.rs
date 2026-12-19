@@ -2,29 +2,31 @@ use super::*;
 use calamine::{DataType, Reader, Xls};
 fn zapi(v: &V) -> Result<V> {
     let candles = list(&v.get("data").unwrap_or(v)["candles"]);
-    let mut dates = vec![];
-    let mut prices = vec![];
-    let mut stamp = -1;
-    let mut last = 0.;
+    let mut closes = vec![];
+    let mut latest = None;
     for row in candles {
-        if row["close"].is_null() || s(&row["date"]).is_empty() {
+        if row["close"].is_null() {
             continue;
         }
-        let price = number(&row["close"])?;
-        dates.push(
-            date(&row["date"])?
-                .and_hms_opt(0, 0, 0)
-                .unwrap()
-                .and_utc()
-                .timestamp(),
-        );
-        prices.push(price);
         let t = row["timestamp"].as_i64().unwrap_or_default();
-        if t > stamp {
-            stamp = t;
-            last = price
+        if latest.is_none_or(|(stamp, _)| t > stamp) {
+            latest = Some((t, &row["close"]));
+        }
+        if !s(&row["date"]).is_empty() {
+            closes.push((
+                date(&row["date"])?
+                    .and_hms_opt(0, 0, 0)
+                    .unwrap()
+                    .and_utc()
+                    .timestamp(),
+                number(&row["close"])?,
+            ));
         }
     }
+    let (stamp, price) = latest.context("no candles")?;
+    let last = number(price)?;
+    closes.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let (dates, prices): (Vec<_>, Vec<_>) = closes.into_iter().unzip();
     let out = json!({
         "chart": {"result": [{"timestamp": dates,
         "indicators": {"quote": [{"close": prices}]},
@@ -306,5 +308,23 @@ impl Run<'_> {
         }
         ensure!(errors.is_empty(), "series failed: {}", errors.join(", "));
         Ok(if cycle { "cycle" } else { "fred" }.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fallback_separates_latest_tick_from_daily_history() -> Result<()> {
+        let chart = zapi(&json!({"candles":[
+            {"date":"2025-01-01","close":5,"timestamp":1},
+            {"date":"2025-01-01","close":4,"timestamp":2},
+            {"close":7,"timestamp":3}
+        ]}))?;
+        let (p, q) = ingest::yahoo(&chart)?;
+        assert_eq!(p.values().copied().collect::<Vec<_>>(), [5.]);
+        assert_eq!(q["last"], 7.0);
+        assert_eq!(q["ts"], "1970-01-01T00:00:03Z");
+        Ok(())
     }
 }

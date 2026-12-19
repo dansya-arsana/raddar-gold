@@ -45,7 +45,14 @@ fn array(v: &V) -> Result<&Vec<V>> {
     v.as_array().context("missing array")
 }
 fn iso(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+    t.to_rfc3339_opts(
+        if t.timestamp_subsec_micros() == 0 {
+            SecondsFormat::Secs
+        } else {
+            SecondsFormat::Micros
+        },
+        true,
+    )
 }
 fn date(v: &V) -> Result<Date> {
     Ok(s(v).get(..10).context("short date")?.parse()?)
@@ -91,6 +98,7 @@ impl Http {
                 .unwrap_or("DX-Y.NYB,GC=F,SI=F".into())
                 .split(',')
                 .map(|x| x.trim().to_owned())
+                .filter(|x| !x.is_empty())
                 .collect(),
             ttl,
             cache: Mutex::default(),

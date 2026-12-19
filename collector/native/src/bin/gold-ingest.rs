@@ -31,6 +31,7 @@ fn main() -> Result<()> {
     };
     let mut data = load()?;
     fs::File::create_new(&output)?;
+    let _lease = writer::lease(&output)?;
     let mut db = Connection::open_with_flags(output, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     writer::init(&db)?;
     let start = Instant::now();
